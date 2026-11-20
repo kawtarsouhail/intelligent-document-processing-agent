@@ -1,16 +1,21 @@
-from fastapi import FastAPI, File, HTTPException, UploadFile
-from pydantic import ValidationError
+import logging
 
+from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
+from pydantic import ValidationError
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app import crud
+from app.database import get_db
 from app.extractor import extract_invoice_from_bytes
 from app.schemas import Invoice
-import logging
 
 logger = logging.getLogger("uvicorn.error")
 
 app = FastAPI(
     title="IDP Agent",
     description="Extracts and validates data from invoices and transport notes.",
-    version="0.1.0",
+    version="0.2.0",
 )
 
 
@@ -21,8 +26,6 @@ def health():
 
 @app.post("/validate/invoice")
 def validate_invoice(invoice: Invoice):
-    # FastAPI already validated the JSON body with your Pydantic rules.
-    # If it was invalid, it answered 422 before reaching this line.
     return {"status": "valid", "data": invoice}
 
 
@@ -36,15 +39,33 @@ def extract_invoice_endpoint(file: UploadFile = File(...)):
     try:
         invoice = extract_invoice_from_bytes(pdf_bytes)
     except ValidationError as e:
-        # The LLM answered, but its answer broke our rules
         raise HTTPException(
             status_code=422,
             detail=e.errors(include_url=False, include_context=False),
         )
     except Exception as e:
-        # The LLM call itself failed (quota, network, model...)
+        logger.exception("LLM call failed")
         raise HTTPException(
             status_code=502, detail=f"LLM call failed: {type(e).__name__}"
         )
 
     return {"status": "valid", "data": invoice}
+
+
+@app.post("/invoices", status_code=201)
+def create_invoice(invoice: Invoice, db: Session = Depends(get_db)):
+    try:
+        row = crud.save_invoice(db, invoice)
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="This invoice already exists (same supplier and invoice number).",
+        )
+    return {"status": "saved", "id": row.id}
+
+
+@app.get("/invoices")
+def get_invoices(db: Session = Depends(get_db)):
+    rows = crud.list_invoices(db)
+    return [Invoice.model_validate(row, from_attributes=True) for row in rows]
