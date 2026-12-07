@@ -1,10 +1,11 @@
 import os
 import sys
+import time
 from pathlib import Path
 
 from dotenv import load_dotenv
 from google import genai
-from google.genai import types
+from google.genai import errors, types
 
 from app.schemas import Invoice
 
@@ -19,7 +20,6 @@ PROMPT = (
     "not in the document, use null. Never invent values."
 )
 
-
 _client = None
 
 
@@ -27,28 +27,42 @@ def get_client() -> genai.Client:
     """Create the Gemini client once (on first use) and reuse it."""
     global _client
     if _client is None:
-        _client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+        _client = genai.Client(
+            api_key=os.environ["GEMINI_API_KEY"],
+            http_options=types.HttpOptions(
+                timeout=40_000,  # give up after 40 s per call (milliseconds)
+                retry_options=types.HttpRetryOptions(attempts=1),  # no hidden retries
+            ),
+        )
     return _client
 
 
 def extract_invoice_from_bytes(pdf_bytes: bytes) -> Invoice:
-    response = get_client().models.generate_content(
-        model=MODEL,
-        contents=[
-            types.Part.from_bytes(data=pdf_bytes, mime_type="application/pdf"),
-            PROMPT,
-        ],
-        config=types.GenerateContentConfig(
-            response_mime_type="application/json",
-            response_schema=Invoice,
-            temperature=0,
-        ),
-    )
-    return Invoice.model_validate_json(response.text)
+    last_error = None
+    for attempt in range(2):  # 2 tries in total
+        try:
+            response = get_client().models.generate_content(
+                model=MODEL,
+                contents=[
+                    types.Part.from_bytes(data=pdf_bytes, mime_type="application/pdf"),
+                    PROMPT,
+                ],
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    response_schema=Invoice,
+                    temperature=0,
+                ),
+            )
+            return Invoice.model_validate_json(response.text)
+        except errors.ServerError as e:
+            last_error = e
+            time.sleep(3)  # short pause, then one more try
+    raise last_error
 
 
 def extract_invoice(pdf_path: str) -> Invoice:
     return extract_invoice_from_bytes(Path(pdf_path).read_bytes())
+
 
 if __name__ == "__main__":
     try:
