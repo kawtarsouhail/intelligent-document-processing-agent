@@ -11,7 +11,7 @@ from app.schemas import Invoice
 
 load_dotenv()  # loads GEMINI_API_KEY and GEMINI_MODEL from .env
 
-MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
+MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 
 PROMPT = (
     "You are a document-processing assistant. Read this invoice PDF and "
