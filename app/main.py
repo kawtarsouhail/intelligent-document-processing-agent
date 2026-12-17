@@ -15,7 +15,7 @@ logger = logging.getLogger("uvicorn.error")
 app = FastAPI(
     title="IDP Agent",
     description="Extracts and validates data from invoices and transport notes.",
-    version="0.2.0",
+    version="0.3.0",
 )
 
 
@@ -69,3 +69,16 @@ def create_invoice(invoice: Invoice, db: Session = Depends(get_db)):
 def get_invoices(db: Session = Depends(get_db)):
     rows = crud.list_invoices(db)
     return [Invoice.model_validate(row, from_attributes=True) for row in rows]
+
+
+# ---- Tools for the AI agent (called from n8n) ----
+
+
+@app.get("/tools/check-duplicate")
+def check_duplicate(supplier: str, invoice_number: str, db: Session = Depends(get_db)):
+    return {"duplicate": crud.find_invoice(db, supplier, invoice_number) is not None}
+
+
+@app.get("/tools/supplier-history")
+def supplier_history(supplier: str, db: Session = Depends(get_db)):
+    return {"supplier": supplier, **crud.supplier_stats(db, supplier)}
